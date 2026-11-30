@@ -58,6 +58,9 @@ window.VSProposals = {
       <h2>提案详情 {{ detail.code }}</h2>
       <p>{{ detail.body }}</p>
       <p>调用摘要：{{ detail.calldata_digest }} · 快照 {{ detail.snapshot_id }}</p>
+      <p class="msg err" v-if="detail.timelock_conflict">
+        时锁双行冲突 ×{{ detail.timelock_active_count }}：同提案存在多条正式时锁，队列唯一已破，请核对争用痕。
+      </p>
     </div>
   </div>`
 };

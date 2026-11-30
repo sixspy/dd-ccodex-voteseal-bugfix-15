@@ -1,6 +1,7 @@
 """资源争用锁。"""
 from __future__ import annotations
 
+import sqlite3
 import time
 from typing import Annotated
 
@@ -19,22 +20,24 @@ class LockBody(BaseModel):
 
 
 def try_acquire(conn, resource_key: str, holder: str, reason: str = "") -> bool:
-    existing = conn.execute(
-        "SELECT * FROM resource_locks WHERE resource_key=?", (resource_key,)
-    ).fetchone()
-    if existing and existing["holder"] != holder:
-        return False
-    if existing:
+    """原子抢锁：靠 resource_key UNIQUE 让并发后到者立即败下（而非先查后插的空窗）。"""
+    try:
+        conn.execute(
+            "INSERT INTO resource_locks(resource_key,holder,reason,created_at) VALUES(?,?,?,?)",
+            (resource_key, holder, reason, time.time()),
+        )
         return True
-    conn.execute(
-        "INSERT INTO resource_locks(resource_key,holder,reason,created_at) VALUES(?,?,?,?)",
-        (resource_key, holder, reason, time.time()),
-    )
-    return True
+    except sqlite3.IntegrityError:
+        # 已有人持锁：本会话即争用败方
+        return False
+    except sqlite3.OperationalError as exc:
+        # 写锁争用（database is locked / busy）同样视为未取得；其余错误照常抛出
+        if "locked" in str(exc) or "busy" in str(exc):
+            return False
+        raise
 
 
 def release(conn, resource_key: str, holder: str | None = None) -> None:
-    # BUGFIX-15 埋雷：入队资源锁可被双会话绕过（enqueue 侧已跳过 acquire）
     if holder:
         conn.execute(
             "DELETE FROM resource_locks WHERE resource_key=? AND holder=?",
@@ -42,6 +45,14 @@ def release(conn, resource_key: str, holder: str | None = None) -> None:
         )
     else:
         conn.execute("DELETE FROM resource_locks WHERE resource_key=?", (resource_key,))
+
+
+def current_holder(conn, resource_key: str):
+    return row_to_dict(
+        conn.execute(
+            "SELECT * FROM resource_locks WHERE resource_key=?", (resource_key,)
+        ).fetchone()
+    )
 
 
 @router.get("")
@@ -55,10 +66,16 @@ def acquire_lock(body: LockBody, user=Depends(current_user)):
     with connect() as conn:
         ok = try_acquire(conn, body.resource_key, user["username"], body.reason)
         if not ok:
-            row = conn.execute(
-                "SELECT * FROM resource_locks WHERE resource_key=?", (body.resource_key,)
-            ).fetchone()
-            raise HTTPException(409, f"资源已被占用：{row['holder']}")
+            holder = current_holder(conn, body.resource_key)
+            audit(
+                conn,
+                user["username"],
+                "lock.contend",
+                body.resource_key,
+                f"争用败方；持方={holder['holder'] if holder else '?'}；仅留痕，不挂成功旗",
+            )
+            conn.commit()
+            raise HTTPException(409, f"资源已被占用：{holder['holder'] if holder else '?'}")
         audit(conn, user["username"], "lock.acquire", body.resource_key, body.reason)
         conn.commit()
         return {"ok": True, "resource_key": body.resource_key}

@@ -2,6 +2,9 @@ window.VSTimelock = {
   data() {
     return { rows: [], err: "", form: { code: "", proposal_id: 2, note: "" } };
   },
+  computed: {
+    conflicts() { return this.rows.filter((r) => r.conflict); },
+  },
   async mounted(){ await this.load(); },
   methods: {
     async load(){ try{ this.rows = await VSApi.timelock(); this.err=""; } catch(e){ this.err=e.message; } },
@@ -13,6 +16,9 @@ window.VSTimelock = {
   template: `
   <div>
     <div class="msg err" v-if="err">{{ err }}</div>
+    <div class="msg err" v-if="conflicts.length">
+      并发入队互斥告警：{{ conflicts.length }} 行属于同提案双行时锁（队列唯一已破），请核对争用痕后收口。
+    </div>
     <div class="panel">
       <h2>入队时锁</h2>
       <div class="form-row">
@@ -27,11 +33,12 @@ window.VSTimelock = {
         <table>
           <thead><tr><th>编号</th><th>提案</th><th>状态</th><th>ETA</th><th>操作</th></tr></thead>
           <tbody>
-            <tr v-for="r in rows" :key="r.id">
+            <tr v-for="r in rows" :key="r.id" :class="{ conflict: r.conflict }">
               <td>{{ r.code }}</td><td>{{ r.proposal_id }}</td>
               <td><span class="tag" :class="r.status==='ready'?'ok':(r.status==='queued'?'warn':'')">{{ r.status }}</span></td>
               <td>{{ fmt(r.eta_at) }}</td>
               <td>
+                <span class="tag warn" v-if="r.conflict">双行冲突 ×{{ r.active_count }}</span>
                 <button class="btn ghost" v-if="r.status==='queued'" @click="ready(r.id)">标为可执行</button>
                 <button class="btn ghost" v-if="['queued','ready'].includes(r.status)" @click="cancel(r.id)">取消</button>
               </td>

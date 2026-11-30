@@ -45,6 +45,13 @@ def get_proposal(proposal_id: int, user=Depends(current_user)):
                 "SELECT * FROM ballots WHERE proposal_id=? ORDER BY id", (proposal_id,)
             ).fetchall()
         )
+        # 队列唯一联剔：同提案若有双行正式时锁，提案页须显式暴露，禁止折叠假绿
+        active_tl = conn.execute(
+            "SELECT COUNT(*) FROM timelock_queue WHERE proposal_id=? AND status IN ('queued','ready')",
+            (proposal_id,),
+        ).fetchone()[0]
+        data["timelock_active_count"] = active_tl
+        data["timelock_conflict"] = active_tl > 1
         return data
 
 
